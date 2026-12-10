@@ -230,15 +230,13 @@ class AnimeFire : MainAPI() {
                 }
             }
             val matched = if (wanted.isEmpty()) all else all.filter {
-                it.optString("audio", "legendado").contains(wanted, true)
+                it.optString("audio").ifBlank { "legendado" }.contains(wanted, true)
             }
+            // STRICT: nunca trocar de audio. Se o audio pedido esta fora do ar
+            // no site (is_offline — conteudo removido), NAO emitimos o outro
+            // audio no lugar (era isso que "trocava" dub<->sub entre as areas).
             var found = false
             for (s in matched) found = emitStream(s, callback) || found
-            // Audio pedido sem stream util (fora do ar) -> emite o que existir,
-            // sempre com o rotulo do audio REAL (melhor que nada, sem enganar).
-            if (!found && matched.size < all.size) {
-                for (s in all) found = emitStream(s, callback) || found
-            }
             found
         } catch (e: Exception) {
             false
@@ -250,7 +248,7 @@ class AnimeFire : MainAPI() {
         if (streamUrl.isBlank()) return false
         if (s.optBoolean("is_offline")) return false
 
-        val isDub = s.optString("audio", "legendado").contains("dublado", true)
+        val isDub = s.optString("audio").ifBlank { "legendado" }.contains("dublado", true)
         val label = (if (isDub) "Dublado" else "Legendado") + if (s.optBoolean("is_mtl")) " [MTL]" else ""
         val qArr = s.optJSONArray("qualities")
         val height = (0 until (qArr?.length() ?: 0))
