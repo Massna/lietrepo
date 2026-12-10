@@ -1,10 +1,10 @@
 [
     {
         "iconUrl": "https://animefire.io/img/icons/favicon-192x192.png",
-        "fileHash": "sha256-5457c4cb95ef34613c6abbbac8ebc2a6a03d617cc62d529db913d653ea86cd28",
+        "fileHash": "sha256-8626842dd8931ded232ca8dfcc8d008689a4fe2fef1907e7d274df36dac841ba",
         "apiVersion": 1,
         "repositoryUrl": "https://github.com/lawlietbr/lietrepo",
-        "fileSize": 39342,
+        "fileSize": 38903,
         "status": 1,
         "language": "pt-br",
         "authors": [
@@ -13,7 +13,7 @@
         "tvTypes": [
             "Animes"
         ],
-        "version": 8,
+        "version": 9,
         "internalName": "AnimeFire",
         "description": "Site brasileiro de animes em portugu\u00eas",
         "url": "https://github.com/Massna/lietrepo/raw/refs/heads/main/builds/AnimeFire.cs3",
