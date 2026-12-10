@@ -160,9 +160,17 @@ class AnimeFire : MainAPI() {
                         this.season = e.optInt("season", 1).takeIf { it > 0 }
                         this.posterUrl = e.optString("still_src").ifBlank { null }
                     }
-                    if (e.optString("audio", "").contains("dublado", true)) {
+                    // "Dublado & Legendado" = o MESMO episodio nos dois audios —
+                    // entra nas DUAS listas (antes caia so na dublada e a aba
+                    // legendada ficava vazia). Fallback: audio desconhecido sem
+                    // "dublado" = legendado (comportamento antigo preservado).
+                    val audio = e.optString("audio", "")
+                    val isDub = audio.contains("dublado", true)
+                    val isSub = audio.contains("legendado", true) || !isDub
+                    if (isDub) {
                         dubEps.add(ep)
-                    } else {
+                    }
+                    if (isSub) {
                         subEps.add(ep)
                     }
                 }
