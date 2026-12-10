@@ -154,24 +154,20 @@ class AnimeFire : MainAPI() {
                     val e = epsArr.optJSONObject(i) ?: continue
                     val epId = e.optString("id")
                     if (epId.isBlank()) continue
-                    val ep = newEpisode("$mainUrl/episode/$epId") {
-                        this.name = e.optString("title").ifBlank { null }
-                        this.episode = e.optInt("number", 0).takeIf { it > 0 }
-                        this.season = e.optInt("season", 1).takeIf { it > 0 }
-                        this.posterUrl = e.optString("still_src").ifBlank { null }
-                    }
                     // "Dublado & Legendado" = o MESMO episodio nos dois audios —
-                    // entra nas DUAS listas (antes caia so na dublada e a aba
-                    // legendada ficava vazia). Fallback: audio desconhecido sem
-                    // "dublado" = legendado (comportamento antigo preservado).
+                    // entra nas DUAS listas, cada uma com o audio DESEJADO
+                    // codificado no data ("|dublado"/"|legendado"): o loadLinks
+                    // so emite o stream do audio escolhido (antes as duas areas
+                    // tocavam o primeiro link da lista, que e o dublado).
+                    // Fallback: audio desconhecido sem "dublado" = legendado.
                     val audio = e.optString("audio", "")
                     val isDub = audio.contains("dublado", true)
                     val isSub = audio.contains("legendado", true) || !isDub
                     if (isDub) {
-                        dubEps.add(ep)
+                        dubEps.add(newEp(e, "$mainUrl/episode/$epId|dublado"))
                     }
                     if (isSub) {
-                        subEps.add(ep)
+                        subEps.add(newEp(e, "$mainUrl/episode/$epId|legendado"))
                     }
                 }
             }
@@ -205,56 +201,78 @@ class AnimeFire : MainAPI() {
         }
     }
 
+    private fun newEp(e: JSONObject, data: String): Episode = newEpisode(data) {
+        this.name = e.optString("title").ifBlank { null }
+        this.episode = e.optInt("number", 0).takeIf { it > 0 }
+        this.season = e.optInt("season", 1).takeIf { it > 0 }
+        this.posterUrl = e.optString("still_src").ifBlank { null }
+    }
+
     override suspend fun loadLinks(
         data: String,
         isCasting: Boolean,
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        val id = data.substringAfterLast("/episode/").substringBefore("?").substringBefore("#")
+        // data = ".../episode/<id>|<audio desejado>" (|audio opcional p/ retrocompat)
+        val raw = data.substringAfterLast("/episode/")
+        val wanted = raw.substringAfter("|", "").substringBefore("?").substringBefore("#").lowercase()
+        val id = raw.substringBefore("|").substringBefore("?").substringBefore("#")
         if (id.isBlank()) return false
         return try {
             val json = JSONObject(app.get("$API/episode/$id", headers = API_HEADERS).text)
                 .getJSONObject("data")
-            var found = false
+            val all = mutableListOf<JSONObject>()
             val streams = json.optJSONArray("streams")
             if (streams != null) {
                 for (i in 0 until streams.length()) {
-                    val s = streams.optJSONObject(i) ?: continue
-                    val streamUrl = s.optString("url")
-                    if (streamUrl.isBlank()) continue
-                    if (s.optBoolean("is_offline")) continue
-
-                    val isDub = s.optString("audio", "legendado").contains("dublado", true)
-                    val label = (if (isDub) "Dublado" else "Legendado") + if (s.optBoolean("is_mtl")) " [MTL]" else ""
-                    val qArr = s.optJSONArray("qualities")
-                    val height = (0 until (qArr?.length() ?: 0))
-                        .mapNotNull { i -> qArr?.optString(i)?.filter { it.isDigit() }?.toIntOrNull() }
-                        .maxOrNull()
-
-                    // O playlist HLS vem camuflado com extensao .jpg (o CDN responde
-                    // content-type application/vnd.apple.mpegurl). O MASTER declara
-                    // CODECS="av01..." — rotulo falso do CDN (o init real e avc1) que
-                    // derruba a selecao de trilhas do ExoPlayer em aparelhos sem AV1.
-                    // Por isso emitimos as variantes de midia DIRETAS (e o master
-                    // apenas como "Auto").
-                    // Master ilegivel = arquivo fora do ar no CDN deles (token
-                    // fixo por episodio nao renova — episodios antigos somem).
-                    // Nao emitimos link quebrado nesse caso.
-                    val variants = hlsVariants(streamUrl)
-                    if (variants.isNotEmpty()) {
-                        for ((vUrl, vHeight) in variants) {
-                            emitPlayLink(vUrl, vHeight ?: height, label, callback)
-                        }
-                        emitPlayLink(streamUrl, height, "$label Auto", callback)
-                        found = true
-                    }
+                    streams.optJSONObject(i)?.let { all.add(it) }
                 }
+            }
+            val matched = if (wanted.isEmpty()) all else all.filter {
+                it.optString("audio", "legendado").contains(wanted, true)
+            }
+            var found = false
+            for (s in matched) found = emitStream(s, callback) || found
+            // Audio pedido sem stream util (fora do ar) -> emite o que existir,
+            // sempre com o rotulo do audio REAL (melhor que nada, sem enganar).
+            if (!found && matched.size < all.size) {
+                for (s in all) found = emitStream(s, callback) || found
             }
             found
         } catch (e: Exception) {
             false
         }
+    }
+
+    private suspend fun emitStream(s: JSONObject, callback: (ExtractorLink) -> Unit): Boolean {
+        val streamUrl = s.optString("url")
+        if (streamUrl.isBlank()) return false
+        if (s.optBoolean("is_offline")) return false
+
+        val isDub = s.optString("audio", "legendado").contains("dublado", true)
+        val label = (if (isDub) "Dublado" else "Legendado") + if (s.optBoolean("is_mtl")) " [MTL]" else ""
+        val qArr = s.optJSONArray("qualities")
+        val height = (0 until (qArr?.length() ?: 0))
+            .mapNotNull { i -> qArr?.optString(i)?.filter { it.isDigit() }?.toIntOrNull() }
+            .maxOrNull()
+
+        // O playlist HLS vem camuflado com extensao .jpg (o CDN responde
+        // content-type application/vnd.apple.mpegurl). O MASTER declara
+        // CODECS="av01..." — rotulo falso do CDN (o init real e avc1) que
+        // derruba a selecao de trilhas do ExoPlayer em aparelhos sem AV1.
+        // Por isso emitimos as variantes de midia DIRETAS (e o master
+        // apenas como "Auto").
+        // Master ilegivel = arquivo fora do ar no CDN deles (token
+        // fixo por episodio nao renova — episodios antigos somem).
+        // Nao emitimos link quebrado nesse caso.
+        val variants = hlsVariants(streamUrl)
+        if (variants.isEmpty()) return false
+        for ((vUrl, vHeight) in variants) {
+            emitPlayLink(vUrl, vHeight ?: height, label, callback)
+        }
+        emitPlayLink(streamUrl, height, "$label Auto", callback)
+        return true
     }
 
     private suspend fun emitPlayLink(

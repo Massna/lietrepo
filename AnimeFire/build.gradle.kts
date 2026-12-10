@@ -1,6 +1,6 @@
 import java.util.Properties
 
-version = 7
+version = 8
 
 plugins {
     kotlin("android")
