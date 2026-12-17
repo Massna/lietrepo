@@ -82,8 +82,9 @@ object PobreFlixExtractor {
         val found = mutableListOf<ExtractorLink>()
         try {
             val isMovie = type.equals("filme", true)
-            val pageUrl = if (isMovie) "$FSHD/filme/$id" else "$FSHD/serie/$id/$season/$episode"
-            Log.d(TAG, "getStreams type=$type id=$id s=$season e=$episode -> $pageUrl")
+            val cleanId = id.trim().substringAfterLast('/')
+            val pageUrl = if (isMovie) "$FSHD/filme/$cleanId" else "$FSHD/serie/$cleanId/$season/$episode"
+            Log.d(TAG, "getStreams type=$type id=$cleanId s=$season e=$episode -> $pageUrl")
             val pageResp = app.get(pageUrl, headers = HEADERS)
             val html = pageResp.text
             Log.d(TAG, "page code=${pageResp.code} len=${html.length}")

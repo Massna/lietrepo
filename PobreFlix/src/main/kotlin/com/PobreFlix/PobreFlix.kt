@@ -299,7 +299,12 @@ class PobreFlix : MainAPI() {
     ): Boolean {
         return try {
             Log.d(TAG, "loadLinks data=$data")
-            val parts = data.split("|")
+            val parts = data.split("|").toMutableList()
+            // O app trata o data do episodio como URL relativa e prefixa a mainUrl
+            // ("153312|1|2" vira "https://pobreflix.best/153312|1|2") — o que gerava
+            // fshd.link/serie/https://.../1/2 = 404 = "Nenhum link encontrado".
+            // Normaliza de volta pro id puro (aceita os dois formatos).
+            if (parts.isNotEmpty()) parts[0] = parts[0].trim().substringAfterLast('/')
             when {
                 parts.size == 2 && parts[1] == "movie" -> {
                     val key = parts[0].trim()
