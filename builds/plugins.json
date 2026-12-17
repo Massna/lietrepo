@@ -165,10 +165,10 @@
     },
     {
         "iconUrl": "https://www.image2url.com/r2/default/images/1776018665375-eafe8c65-10f1-490c-9994-2f519402b6e3.png",
-        "fileHash": "sha256-bfa2bba53b2931afd9022740a62591d068a49723eb26631914a5f19b24e15ff5",
+        "fileHash": "sha256-fc21d47ca45446a091d0847327b081c45180cdf1d848d3f05c74d232e15f062d",
         "apiVersion": 1,
         "repositoryUrl": "https://github.com/lawlietbr/lietrepo",
-        "fileSize": 54365,
+        "fileSize": 54421,
         "status": 1,
         "language": "pt-br",
         "authors": [
@@ -180,7 +180,7 @@
             "Animes",
             "AsianDrama"
         ],
-        "version": 11,
+        "version": 12,
         "internalName": "PobreFlix",
         "description": "PobreFlix, assistir online, filmes, s\u00e9ries, animes, doramas",
         "url": "https://github.com/Massna/lietrepo/raw/refs/heads/main/builds/PobreFlix.cs3",
