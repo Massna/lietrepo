@@ -19,13 +19,19 @@ class PobreFlix : MainAPI() {
     override val usesWebView = false
 
     companion object {
+        // Rotas vivas validadas ao vivo (dez/2026): o site derrubou as listas
+        // planas /filmes /series /animes /doramas (404) — hoje e Em Alta (home),
+        // /lancamentos e listas por genero (/filmes/generos/<g>, /series/generos/<g>,
+        // paginacao ?page=N). "series/generos/acao" da 500 no site e nao entra.
         private val MAIN_SECTIONS = listOf(
             "" to "Em Alta",
-            "/filmes" to "Filmes",
-            "/series" to "Séries",
-            "/animes" to "Animes",
-            "/doramas" to "Doramas",
-            "/lancamentos" to "Lançamentos"
+            "/lancamentos" to "Lançamentos",
+            "/filmes/generos/acao" to "Filmes · Ação",
+            "/filmes/generos/comedia" to "Filmes · Comédia",
+            "/filmes/generos/terror" to "Filmes · Terror",
+            "/filmes/generos/animacao" to "Filmes · Animação",
+            "/series/generos/drama" to "Séries · Drama",
+            "/series/generos/comedia" to "Séries · Comédia"
         )
     }
 
