@@ -39,7 +39,7 @@ fun getLocalProperty(key: String): String? {
 }
 
 cloudstream {
-    version = 10
+    version = 11
     description = "PobreFlix, assistir online, filmes, séries, animes, doramas"
     language = "pt-br"
     authors = listOf("lawlietbr")

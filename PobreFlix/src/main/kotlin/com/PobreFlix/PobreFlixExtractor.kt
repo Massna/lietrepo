@@ -1,7 +1,12 @@
 package com.PobreFlix.extractor
 
+import android.content.Context
 import android.util.Base64
 import android.util.Log
+import android.os.Handler
+import android.os.Looper
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import com.lagradost.cloudstream3.SubtitleFile
 import com.lagradost.cloudstream3.app
 import com.lagradost.cloudstream3.utils.ExtractorLink
@@ -22,6 +27,9 @@ import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
 import kotlin.concurrent.thread
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
+import java.util.concurrent.atomic.AtomicBoolean
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -230,9 +238,18 @@ object PobreFlixExtractor {
             for (h in hosts) {
                 val master = "$h/hls/$vhash/master.txt"
                 try {
-                    val mResp = app.get(master, headers = HEADERS + mapOf("Referer" to "https://112234152.xyz/"))
-                    val txt = mResp.text
-                    Log.d(TAG, "venom $master -> ${mResp.code}: ${txt.take(120)}")
+                    val ref = "https://112234152.xyz/"
+                    // O host do HLS responde "security error" pro TLS do OkHttp/Java
+                    // (browser passa). Busca via WebView = stack Chromium; o app.get
+                    // fica so como fallback.
+                    var txt = PobreFlixWeb.webGet(master, ref) ?: ""
+                    if (txt.startsWith("#EXTM3U")) {
+                        Log.d(TAG, "venom(webview) $master -> ok: ${txt.take(120)}")
+                    } else {
+                        val mResp = app.get(master, headers = HEADERS + mapOf("Referer" to ref))
+                        txt = mResp.text
+                        Log.d(TAG, "venom(fallback okhttp) $master -> ${mResp.code}: ${txt.take(120)}")
+                    }
                     if (!txt.startsWith("#EXTM3U")) continue
                     val q = Regex("RESOLUTION=\\d+x(\\d+)").findAll(txt).map { it.groupValues[1].toInt() }.maxOrNull() ?: 1080
                     found.add(
@@ -311,6 +328,112 @@ object PobreFlixExtractor {
             }
         } catch (_: Exception) {
         }
+    }
+}
+
+/**
+ * Fetch via WebView escondida (stack Chromium). O host do HLS filtra o TLS de
+ * app ("security error") e so serve browsers — a WebView passa como browser.
+ * Serve pra respostas de TEXTO (master.txt = m3u8 camuflado de .txt).
+ */
+object PobreFlixWeb {
+    private const val TAG = "PobreFlix"
+    private const val UA =
+        "Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/127.0 Mobile Safari/537.36"
+
+    @Volatile
+    var appContext: Context? = null
+
+    suspend fun webGet(url: String, referer: String): String? {
+        val ctx = appContext ?: return null
+        return suspendCancellableCoroutine { cont ->
+            val done = AtomicBoolean(false)
+            val handler = Handler(Looper.getMainLooper())
+            fun finish(s: String?) {
+                if (done.compareAndSet(false, true)) cont.resume(s)
+            }
+            handler.post {
+                try {
+                    val wv = WebView(ctx)
+                    handler.postDelayed({
+                        try {
+                            wv.destroy()
+                        } catch (_: Exception) {
+                        }
+                        finish(null)
+                    }, 25000)
+                    wv.settings.javaScriptEnabled = false
+                    wv.settings.userAgentString = UA
+                    wv.webViewClient = object : WebViewClient() {
+                        override fun onPageFinished(view: WebView?, u: String?) {
+                            view?.evaluateJavascript(
+                                "document.body ? document.body.innerText : ''"
+                            ) { raw ->
+                                val txt = jsUnescape(raw)
+                                try {
+                                    view.destroy()
+                                } catch (_: Exception) {
+                                }
+                                finish(txt)
+                            }
+                        }
+
+                        @Deprecated("Deprecated in Java")
+                        override fun onReceivedError(
+                            view: WebView?,
+                            errorCode: Int,
+                            description: String?,
+                            failingUrl: String?
+                        ) {
+                            try {
+                                view?.destroy()
+                            } catch (_: Exception) {
+                            }
+                            finish(null)
+                        }
+                    }
+                    wv.loadUrl(url, mapOf("Referer" to referer))
+                } catch (e: Exception) {
+                    Log.e(TAG, "webGet falhou para $url", e)
+                    finish(null)
+                }
+            }
+        }
+    }
+
+    /** evaluateJavascript devolve um literal JSON ("a\nb" / null). */
+    private fun jsUnescape(raw: String?): String {
+        if (raw == null || raw == "null") return ""
+        val s =
+            if (raw.length >= 2 && raw.startsWith("\"") && raw.endsWith("\"")) raw.substring(1, raw.length - 1)
+            else raw
+        val sb = StringBuilder()
+        var i = 0
+        while (i < s.length) {
+            val c = s[i]
+            if (c == '\\' && i + 1 < s.length) {
+                when (val n = s[i + 1]) {
+                    'n' -> sb.append('\n')
+                    'r' -> sb.append('\r')
+                    't' -> sb.append('\t')
+                    '"' -> sb.append('"')
+                    '\\' -> sb.append('\\')
+                    '/' -> sb.append('/')
+                    'u' -> if (i + 5 < s.length) {
+                        sb.append(s.substring(i + 2, i + 6).toInt(16).toChar())
+                        i += 4
+                    } else {
+                        sb.append(n)
+                    }
+                    else -> sb.append(n)
+                }
+                i += 2
+            } else {
+                sb.append(c)
+                i++
+            }
+        }
+        return sb.toString()
     }
 }
 
