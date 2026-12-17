@@ -1,6 +1,7 @@
 package com.PobreFlix.extractor
 
 import android.util.Base64
+import android.util.Log
 import com.lagradost.cloudstream3.SubtitleFile
 import com.lagradost.cloudstream3.app
 import com.lagradost.cloudstream3.utils.ExtractorLink
@@ -54,6 +55,7 @@ import org.json.JSONObject
  */
 object PobreFlixExtractor {
 
+    private const val TAG = "PobreFlix"
     private const val FSHD = "https://fshd.link"
     private const val UA = "Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/127.0 Mobile Safari/537.36"
 
@@ -81,11 +83,16 @@ object PobreFlixExtractor {
         try {
             val isMovie = type.equals("filme", true)
             val pageUrl = if (isMovie) "$FSHD/filme/$id" else "$FSHD/serie/$id/$season/$episode"
-            val html = app.get(pageUrl, headers = HEADERS).text
+            Log.d(TAG, "getStreams type=$type id=$id s=$season e=$episode -> $pageUrl")
+            val pageResp = app.get(pageUrl, headers = HEADERS)
+            val html = pageResp.text
+            Log.d(TAG, "page code=${pageResp.code} len=${html.length}")
 
             if (isMovie) {
                 val info = Regex("CONTENT_INFO\\s*=\\s*'([^']+)'").find(html)?.groupValues?.get(1)
                 val ctype = Regex("CONTENT_TYPE\\s*=\\s*'([^']+)'").find(html)?.groupValues?.get(1) ?: "1"
+                Log.d(TAG, "movie CONTENT_INFO=$info CONTENT_TYPE=$ctype")
+                if (info.isNullOrBlank()) Log.d(TAG, "regex CONTENT_INFO nao casou; head=${html.take(300)}")
                 if (!info.isNullOrBlank()) {
                     val langLabel = HashMap<String, String>()
                     Regex("class=\"audio-selector[^\"]*\"[^>]*data-lang=\"(\\d+)\"[^>]*>[\\s\\S]{0,220}?class=\"audio-text\">([^<]+)<")
@@ -113,9 +120,12 @@ object PobreFlixExtractor {
                 val cid = Regex("class=\"episodeOption[^\"]*active[^\"]*\"[^>]*data-contentid=\"(\\d+)\"")
                     .find(html)?.groupValues?.get(1)
                     ?: Regex("data-contentid=\"(\\d+)\"").find(html)?.groupValues?.get(1)
+                Log.d(TAG, "serie cid=$cid")
+                if (cid.isNullOrBlank()) Log.d(TAG, "regex contentid nao casou; head=${html.take(300)}")
                 if (!cid.isNullOrBlank()) {
                     val options = mutableListOf<Pair<String, String>>()
                     val optRaw = apiPost("$FSHD/api/options", mapOf("content_id" to cid, "content_type" to "2"), pageUrl)
+                    Log.d(TAG, "options=$optRaw")
                     if (!optRaw.isNullOrBlank()) {
                         try {
                             val arr = JSONObject(optRaw).optJSONArray("options") ?: JSONArray()
@@ -139,8 +149,10 @@ object PobreFlixExtractor {
                     }
                 }
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.e(TAG, "getStreams falhou", e)
         }
+        Log.d(TAG, "getStreams fim: ${found.size} links")
         return found.distinctBy { it.url }
     }
 
@@ -152,8 +164,11 @@ object PobreFlixExtractor {
     /** POST form-urlencoded — a API do FSHD recusa JSON com 422. */
     private suspend fun apiPost(url: String, form: Map<String, String>, referer: String): String? {
         return try {
-            app.post(url, headers = FORM_HEADERS + mapOf("Referer" to referer), data = form).text
-        } catch (_: Exception) {
+            val r = app.post(url, headers = FORM_HEADERS + mapOf("Referer" to referer), data = form)
+            Log.d(TAG, "POST $url -> ${r.code}: ${r.text.take(300)}")
+            r.text
+        } catch (e: Exception) {
+            Log.e(TAG, "POST $url falhou", e)
             null
         }
     }
@@ -166,7 +181,9 @@ object PobreFlixExtractor {
         subtitleCallback: (SubtitleFile) -> Unit
     ) {
         try {
-            val wrap = app.get(videoUrl, headers = HEADERS).text
+            val wrapResp = app.get(videoUrl, headers = HEADERS)
+            val wrap = wrapResp.text
+            Log.d(TAG, "wrapper code=${wrapResp.code} body=${wrap.take(300)}")
             val embed = Regex("window\\.location\\.href\\s*=\\s*[\"']([^\"']+)").find(wrap)?.groupValues?.get(1)
                 ?: Regex("https?://[^\\s\"'<>]+").find(wrap)?.groupValues?.get(0)
                 ?: return
@@ -183,6 +200,7 @@ object PobreFlixExtractor {
             }
 
             val host = embedUrl.substringAfter("://", "").substringBefore("/").lowercase()
+            Log.d(TAG, "embed=$embedUrl host=$host sub=$sub")
             when {
                 host.endsWith("112234152.xyz") -> venomHls(embedUrl, label, found)
                 host.contains("abyssplayer") || host.contains("abyss.to") -> abyss(embedUrl, label, found)
@@ -194,7 +212,8 @@ object PobreFlixExtractor {
                     genericPage(embedUrl, label, found)
                 }
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.e(TAG, "resolveEmbed falhou para $videoUrl", e)
         }
     }
 
@@ -210,7 +229,9 @@ object PobreFlixExtractor {
             for (h in hosts) {
                 val master = "$h/hls/$vhash/master.txt"
                 try {
-                    val txt = app.get(master, headers = HEADERS + mapOf("Referer" to "https://112234152.xyz/")).text
+                    val mResp = app.get(master, headers = HEADERS + mapOf("Referer" to "https://112234152.xyz/"))
+                    val txt = mResp.text
+                    Log.d(TAG, "venom $master -> ${mResp.code}: ${txt.take(120)}")
                     if (!txt.startsWith("#EXTM3U")) continue
                     val q = Regex("RESOLUTION=\\d+x(\\d+)").findAll(txt).map { it.groupValues[1].toInt() }.maxOrNull() ?: 1080
                     found.add(
@@ -232,7 +253,9 @@ object PobreFlixExtractor {
     private suspend fun abyss(embedUrl: String, label: String, found: MutableList<ExtractorLink>) {
         try {
             val html = app.get(embedUrl, headers = HEADERS).text
-            val b64 = Regex("const datas = \"([^\"]+)\"").find(html)?.groupValues?.get(1) ?: return
+            val b64 = Regex("const datas = \"([^\"]+)\"").find(html)?.groupValues?.get(1)
+            Log.d(TAG, "abyss datas=${if (b64 == null) "AUSENTE" else "ok len=${b64.length}"}")
+            if (b64 == null) return
             val json = JSONObject(String(Base64.decode(b64, Base64.DEFAULT), Charsets.ISO_8859_1))
             val keyStr = json.opt("user_id").toString() + ":" + json.optString("slug") + ":" + json.opt("md5_id").toString()
             val mediaStr = json.optString("media")

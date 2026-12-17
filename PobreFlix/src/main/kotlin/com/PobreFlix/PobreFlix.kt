@@ -1,5 +1,6 @@
 package com.PobreFlix
 
+import android.util.Log
 import com.PobreFlix.extractor.PobreFlixExtractor
 import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.app
@@ -19,6 +20,7 @@ class PobreFlix : MainAPI() {
     override val usesWebView = false
 
     companion object {
+        private const val TAG = "PobreFlix"
         // Rotas vivas validadas ao vivo (dez/2026): o site derrubou as listas
         // planas /filmes /series /animes /doramas (404) — hoje e Em Alta (home),
         // /lancamentos e listas por genero (/filmes/generos/<g>, /series/generos/<g>,
@@ -296,6 +298,7 @@ class PobreFlix : MainAPI() {
         callback: (ExtractorLink) -> Unit
     ): Boolean {
         return try {
+            Log.d(TAG, "loadLinks data=$data")
             val parts = data.split("|")
             when {
                 parts.size == 2 && parts[1] == "movie" -> {
