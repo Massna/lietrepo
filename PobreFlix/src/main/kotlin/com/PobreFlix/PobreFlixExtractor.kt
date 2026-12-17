@@ -69,7 +69,12 @@ object PobreFlixExtractor {
 
     private val HEADERS = mapOf(
         "User-Agent" to UA,
-        "Referer" to "$FSHD/"
+        "Referer" to "$FSHD/",
+        // O host do HLS (e similares) so responde o m3u8 com Accept: */* literal
+        // (XHR/fetch do player do embed); qualquer outro Accept leva
+        // "security error" — inclusive navegador. Vale pros requests do plugin
+        // e pros do ExoPlayer (via headers do ExtractorLink).
+        "Accept" to "*/*"
     )
 
     // FORM posts (x-www-form-urlencoded) — JSON da 422 em tudo
@@ -256,7 +261,11 @@ object PobreFlixExtractor {
                         newExtractorLink("PobreFlix", "$label HD", master, ExtractorLinkType.M3U8) {
                             this.quality = q
                             this.referer = "https://112234152.xyz/"
-                            this.headers = mapOf("User-Agent" to UA, "Referer" to "https://112234152.xyz/")
+                            this.headers = mapOf(
+                                "User-Agent" to UA,
+                                "Referer" to "https://112234152.xyz/",
+                                "Accept" to "*/*"
+                            )
                         }
                     )
                     return
