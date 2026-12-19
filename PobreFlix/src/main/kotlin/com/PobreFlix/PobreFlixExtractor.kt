@@ -1,10 +1,10 @@
 package com.PobreFlix.extractor
 
 import android.content.Context
-import android.util.Base64
-import android.util.Log
 import android.os.Handler
 import android.os.Looper
+import android.util.Base64
+import android.util.Log
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import com.lagradost.cloudstream3.SubtitleFile
@@ -13,6 +13,7 @@ import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.loadExtractor
 import com.lagradost.cloudstream3.utils.newExtractorLink
+import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.io.OutputStream
 import java.math.BigInteger
@@ -34,43 +35,67 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Player do PobreFlix = FSHD (fshd.link). Contrato validado ao vivo (nov/2026):
+ * Player do PobreFlix = FSHD (fshd.link). Contrato validado ao vivo (dez/2026):
  *
- *   filme:  pagina tem CONTENT_INFO='32407', CONTENT_TYPE='1' e
- *           <div class="server-selector" data-id="255189" data-lang="2">
+ *   filme:  pagina tem CONTENT_INFO='<id>', CONTENT_TYPE='1' e
+ *           <div class="server-selector" data-id="<vid>" data-lang="1|2">
  *           POST /api/players (FORM — JSON da 422!) content_info/content_type/video_id
  *           -> {"video_url":"https://fshd.link/video/<token>"}
  *
  *   serie:  /serie/<id>/<t>/<e> tem
- *           <div class="episodeOption active" data-contentid="12202">
+ *           <div class="episodeOption active" data-contentid="<cid>">
  *           POST /api/options (FORM) content_id/content_type=2
- *           -> {"options":[{"ID":112507,"type":1},{"ID":112508,"type":2}]}  (type=audio)
+ *           -> {"options":[{"ID":112507,"type":1}]}  (type=audio: 1=Dublado 2=Legendado)
  *           POST /api/players (FORM) content_info=<cid>/content_type=2/video_id=<ID>
  *
  *   GET video_url -> wrapper 346B com window.location.href = "<embed>?sub=<srt>&lang=..."
+ *   (pares subN/langN repetidos separados por & OU ? — regex sub\d*=...&?lang\d*=...)
  *
  * Embeds (2 familias):
  *   - 112234152.xyz/player/index.php?data=<vhash>...  -> HLS PURO
  *       https://112234152.xyz/hls/<vhash>/master.txt  (m3u8 camuflado de .txt)
- *   - abyssplayer.com/<slug>... -> MP4 AES-CTR cifrado em partes
- *       const datas = "<b64>" -> {slug,md5_id,user_id,media:"<cifrado>"}
- *       chave = md5("user_id:slug:md5_id") hex em ASCII (32B), counter = 16
- *       primeiros bytes; texto = charCodeAt & 0xff (semantica atob/latin1!)
- *       media = {"mp4":{"sources":[{label,res_id,size,codec,path,url,partSize}]}}
- *       partes: url+'/'+path (N=0) e url+'/'+path+N (N>=1; "...3" -> "...31")
- *       bytes = AES-CTR continuo sobre o arquivo inteiro (ftypmp42 apos decrypt)
- *       -> exige o AbyssProxy local pra tocar no ExoPlayer.
+ *       variant /m3/<tok>; SEGMENTOS em venom.00000410.xyz dÃO 403 SEM
+ *       Referer: https://112234152.xyz/  (e o ExoPlayer não repassa headers
+ *       pros subrequests de segmento = ERROR_CODE_IO_BAD_HTTP_STATUS 2004!)
+ *       -> sempre tocar via PfProxy (que injeta os headers em cada request).
+ *
+ *   - abyssplayer.com/<slug>... -> player-v5 (iamcdn.net/player-v5/)
+ *       O embed responde HTML DIFERENTE por UA: com UA mobile traz
+ *       `const datas = "<b64>"` inline (com UA desktop redireciona pra
+ *       abyss.to com iframe player.abyssplayer.com/<token>). SEMPRE mobile UA.
+ *       datas = 1x b64 de {slug, md5_id, user_id, media:"<cifrado>", config}
+ *       media = AES-CTR: chave = md5hex("user_id:slug:md5_id") em ASCII (32B),
+ *               counter = 16 primeiros bytes; texto = charCodeAt & 0xff
+ *               (semantica atob/latin1!) -> JSON {mp4:{sources,domains,fristDatas}}
+ *
+ *       sources: {label, res_id, size, codec, status, sub[, file, url, path, partSize]}
+ *       - codec "av1" e descartado pelo player real (aqui tambem)
+ *       - arquivo tocavel = /sora/ DERIVADO (v5):
+ *           input = "/mp4/<md5_id>/<res_id>/<size>?v=<slug>"
+ *           chave = md5hex dos bytes dos VALORES DOS DIGITOS do size
+ *                   (o bundle faz Uint8Array.from(String(size), c=>Number(c)|0)
+ *                    — digito '6' vira byte 0x06, NÃO ASCII 0x36!)
+ *           nome  = btoa(btoa(AES-CTR(chave, input)).replace(/=/g,'')).replace(/=/g,'')
+ *           url   = https://<dominio de domains[] que contem sub>/sora/<size>/<nome>
+ *       - /sora/ exige `Referer: https://abyssplayer.com/` (403 sem) e responde
+ *         302 -> tunel cloudflare com o MP4 CRU (ftypmp42, sem encrypt) com
+ *         Range/206 total -> link direto via PfProxy (raw + redirect).
+ *       - fontes com `file` direto sao emitidas como estao.
+ *       - (legado) fontes com url+path = arquivo AES-CTR com chave
+ *         md5hex(basename) — o /sora/ serve o MESMO arquivo cru, entao o
+ *         caminho preferido e sempre o /sora/.
  */
 object PobreFlixExtractor {
 
     private const val TAG = "PobreFlix"
     private const val FSHD = "https://fshd.link"
-    private const val UA = "Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/127.0 Mobile Safari/537.36"
+    private const val UA =
+        "Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/127.0 Mobile Safari/537.36"
 
     private val HEADERS = mapOf(
         "User-Agent" to UA,
         "Referer" to "$FSHD/",
-        // O host do HLS (e similares) so responde o m3u8 com Accept: */* literal
+        // O host do HLS so responde o m3u8 com Accept: */* literal
         // (XHR/fetch do player do embed); qualquer outro Accept leva
         // "security error" — inclusive navegador. Vale pros requests do plugin
         // e pros do ExoPlayer (via headers do ExtractorLink).
@@ -187,7 +212,7 @@ object PobreFlixExtractor {
         }
     }
 
-    /** GET video_url -> wrapper -> embed (+ ?sub= legenda) -> despacha por familia. */
+    /** GET video_url -> wrapper -> embed (+ ?sub= legendas) -> despacha por familia. */
     private suspend fun resolveEmbed(
         videoUrl: String,
         label: String,
@@ -207,14 +232,27 @@ object PobreFlixExtractor {
             } catch (_: Exception) {
                 embedUrl.substringAfter("?", "")
             }
-            val sub = Regex("(?:^|&)sub\\d*=([^&]+)").find(q)?.groupValues?.get(1)
-            val subLang = Regex("(?:^|&)lang\\d*=([^&]+)").find(q)?.groupValues?.get(1) ?: "Português"
-            if (!sub.isNullOrBlank() && sub.startsWith("http")) {
-                subtitleCallback.invoke(SubtitleFile(sub, subLang))
+            // wrapper malformado: ...?sub=A&lang=X?sub=B&lang=Y?sub=C&lang=Z
+            // (pares subN/langN separados por & OU ?; langs com espaco/parenteses)
+            var gotSub = false
+            Regex("sub\\d*=([^&?]+)[&?]lang\\d*=([^&?]+)").findAll(q).forEach {
+                val sub = it.groupValues[1].trim()
+                val lang = it.groupValues[2].trim().ifBlank { "Português" }
+                if (sub.startsWith("http")) {
+                    subtitleCallback.invoke(SubtitleFile(sub, lang))
+                    gotSub = true
+                }
+            }
+            if (!gotSub) {
+                val sub = Regex("(?:^|&)sub\\d*=([^&]+)").find(q)?.groupValues?.get(1)
+                val subLang = Regex("(?:^|&)lang\\d*=([^&]+)").find(q)?.groupValues?.get(1) ?: "Português"
+                if (!sub.isNullOrBlank() && sub.startsWith("http")) {
+                    subtitleCallback.invoke(SubtitleFile(sub, subLang))
+                }
             }
 
             val host = embedUrl.substringAfter("://", "").substringBefore("/").lowercase()
-            Log.d(TAG, "embed=$embedUrl host=$host sub=$sub")
+            Log.d(TAG, "embed=$embedUrl host=$host")
             when {
                 host.endsWith("112234152.xyz") -> venomHls(embedUrl, label, found)
                 host.contains("abyssplayer") || host.contains("abyss.to") -> abyss(embedUrl, label, found)
@@ -244,26 +282,28 @@ object PobreFlixExtractor {
                 val master = "$h/hls/$vhash/master.txt"
                 try {
                     val ref = "https://112234152.xyz/"
-                    // O host do HLS responde "security error" pro TLS do OkHttp/Java
-                    // (browser passa). Busca via WebView = stack Chromium; o app.get
-                    // fica so como fallback.
                     var txt = PobreFlixWeb.webGet(master, ref) ?: ""
                     if (txt.startsWith("#EXTM3U")) {
                         Log.d(TAG, "venom(webview) $master -> ok: ${txt.take(120)}")
                     } else {
                         val mResp = app.get(master, headers = HEADERS + mapOf("Referer" to ref))
                         txt = mResp.text
-                        Log.d(TAG, "venom(fallback okhttp) $master -> ${mResp.code}: ${txt.take(120)}")
+                        Log.d(TAG, "venom(okhttp) $master -> ${mResp.code}: ${txt.take(120)}")
                     }
                     if (!txt.startsWith("#EXTM3U")) continue
                     val q = Regex("RESOLUTION=\\d+x(\\d+)").findAll(txt).map { it.groupValues[1].toInt() }.maxOrNull() ?: 1080
+                    // SEMPRE via proxy local: os segmentos (venom.00000410.xyz)
+                    // respondem 403 sem Referer e o ExoPlayer nao propaga os
+                    // headers do ExtractorLink pros subrequests do HLS — era
+                    // isso que gerava o 2004 (BAD_HTTP_STATUS) no player.
+                    val link = PfProxy.linkFor(master, ref)
                     found.add(
-                        newExtractorLink("PobreFlix", "$label HD", master, ExtractorLinkType.M3U8) {
+                        newExtractorLink("PobreFlix", "$label HD", link, ExtractorLinkType.M3U8) {
                             this.quality = q
-                            this.referer = "https://112234152.xyz/"
+                            this.referer = ref
                             this.headers = mapOf(
                                 "User-Agent" to UA,
-                                "Referer" to "https://112234152.xyz/",
+                                "Referer" to ref,
                                 "Accept" to "*/*"
                             )
                         }
@@ -276,7 +316,11 @@ object PobreFlixExtractor {
         }
     }
 
-    /** abyssplayer: blob `datas` -> AES-CTR decrypt -> sources mp4 (via AbyssProxy). */
+    /**
+     * abyssplayer (player-v5): `const datas` -> AES-CTR -> sources mp4.
+     * Tocavel via /sora/ derivado (MP4 cru + Range) no dominio do `sub`,
+     * SEMPRE pelo PfProxy (o /sora/ da 403 sem Referer abyssplayer.com).
+     */
     private suspend fun abyss(embedUrl: String, label: String, found: MutableList<ExtractorLink>) {
         try {
             val html = app.get(embedUrl, headers = HEADERS).text
@@ -284,16 +328,25 @@ object PobreFlixExtractor {
             Log.d(TAG, "abyss datas=${if (b64 == null) "AUSENTE" else "ok len=${b64.length}"}")
             if (b64 == null) return
             val json = JSONObject(String(Base64.decode(b64, Base64.DEFAULT), Charsets.ISO_8859_1))
-            val keyStr = json.opt("user_id").toString() + ":" + json.optString("slug") + ":" + json.opt("md5_id").toString()
+            val md5Id = json.opt("md5_id")?.toString() ?: return
+            val slug = json.optString("slug")
+            val keyStr = json.opt("user_id").toString() + ":" + slug + ":" + md5Id
             val mediaStr = json.optString("media")
             if (mediaStr.isBlank()) return
-            val plain = AesCtr(keyStr).decryptString(mediaStr)
+            val plain = AesCtr.forKeyStr(keyStr).decryptString(mediaStr)
             val media = JSONObject(plain)
-            val sources = media.optJSONObject("mp4")?.optJSONArray("sources") ?: return
+            val mp4 = media.optJSONObject("mp4") ?: return
+            val domains = mutableListOf<String>()
+            mp4.optJSONArray("domains")?.let { arr ->
+                for (i in 0 until arr.length()) domains.add(arr.optString(i))
+            }
+            val sources = mp4.optJSONArray("sources") ?: return
             for (i in 0 until sources.length()) {
                 val s = sources.optJSONObject(i) ?: continue
+                if (s.optString("codec").equals("av1", true)) continue
                 val sLabel = s.optString("label").ifBlank { label }
                 val quality = Regex("(\\d{3,4})").find(sLabel)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+
                 val direct = s.optString("file")
                 if (direct.isNotBlank() && direct.startsWith("http")) {
                     found.add(
@@ -303,29 +356,51 @@ object PobreFlixExtractor {
                     )
                     continue
                 }
-                val base = s.optString("url").trimEnd('/')
-                val path = s.optString("path")
+
                 val size = s.optLong("size", 0L)
-                val partSize = s.optLong("partSize", size)
-                if (base.isBlank() || path.isBlank() || size <= 0) continue
-                val parts = ArrayList<String>()
-                val sizes = ArrayList<Long>()
-                val count = if (partSize > 0) ((size + partSize - 1) / partSize).toInt() else 1
-                for (n in 0 until count) {
-                    parts.add(if (n == 0) "$base/$path" else "$base/$path$n")
-                    sizes.add(if (n + 1 == count) (size % partSize).takeIf { it != 0L } ?: partSize else partSize)
-                }
-                val basename = path.substringAfterLast('/')
-                val link = AbyssProxy.linkFor(parts, sizes, basename)
+                val resId = s.optInt("res_id", 0)
+                val sub = s.optString("sub")
+                if (size <= 0 || resId <= 0 || sub.isBlank()) continue
+                val domain = domains.firstOrNull { it.contains(sub) } ?: continue
+                val remote = soraUrl(domain, md5Id, slug, resId, size)
+                val link = PfProxy.linkFor(remote, "https://abyssplayer.com/")
+                Log.d(TAG, "abyss sora $sLabel -> $remote")
                 found.add(
                     newExtractorLink("PobreFlix", "$label $sLabel", link, ExtractorLinkType.VIDEO) {
                         this.quality = quality
                     }
                 )
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.e(TAG, "abyss falhou", e)
         }
     }
+
+    /**
+     * URL /sora/ do player-v5. O bundle faz:
+     *   input = "/mp4/" + md5_id + "/" + res_id + "/" + size + "?v=" + slug
+     *   nome  = btoa(btoa(AES-CTR(chave, input)).replace(/=/g,'')).replace(/=/g,'')
+     *   chave = md5hex em ASCII(32B) do md5 dos bytes dos VALORES dos digitos
+     *           do size (number -> Uint8Array.from(String(x), c=>Number(c)|0))
+     * contra-exemplo que custou uma sessao: md5("605417197") em ASCII NAO bate.
+     */
+    private fun soraUrl(domain: String, md5Id: String, slug: String, resId: Int, size: Long): String {
+        val input = "/mp4/$md5Id/$resId/$size?v=$slug"
+        val digitBytes = ByteArray(size.toString().length) { idx -> (size.toString()[idx] - '0').toByte() }
+        val key = AesCtr.md5Hex(digitBytes).toByteArray(Charsets.US_ASCII)
+        val ct = AesCtr(key).crypt(input.toByteArray(Charsets.UTF_8))
+        val name = b64NoPad(btoaLatin1(b64NoPad(ct)))
+        return "https://$domain/sora/$size/$name"
+    }
+
+    private fun b64NoPad(bytes: ByteArray): String =
+        Base64.encodeToString(bytes, Base64.NO_WRAP or Base64.NO_PADDING)
+
+    /** btoa() do browser: cada char vira 1 byte (latin1). */
+    private fun btoaLatin1(s: String): ByteArray =
+        ByteArray(s.length) { idx -> (s[idx].code and 0xff).toByte() }
+
+    private fun b64NoPad(s: String): String = b64NoPad(btoaLatin1(s))
 
     /** Fallback generico: raspa a pagina do embed por midia direta. */
     private suspend fun genericPage(embedUrl: String, label: String, found: MutableList<ExtractorLink>) {
@@ -446,14 +521,9 @@ object PobreFlixWeb {
     }
 }
 
-/** AES-256-CTR: chave = ASCII(md5hex(keyStr)), counter = 16 primeiros bytes. */
-class AesCtr(keyStr: String) {
-    private val keyBytes = md5Hex(keyStr).toByteArray(Charsets.US_ASCII)
+/** AES-256-CTR: chave = ASCII(md5hex(...)), counter = 16 primeiros bytes. */
+class AesCtr(private val keyBytes: ByteArray) {
     private val ctr0 = keyBytes.copyOfRange(0, 16)
-
-    private fun md5Hex(s: String): String =
-        MessageDigest.getInstance("MD5").digest(s.toByteArray(Charsets.UTF_8))
-            .joinToString("") { "%02x".format(it) }
 
     private fun cipherAt(offset: Long): Cipher {
         val blockOffset = offset / 16
@@ -472,8 +542,11 @@ class AesCtr(keyStr: String) {
     /** texto (chars 0-255, semantica atob) -> plaintext utf-8 */
     fun decryptString(s: String): String {
         val ct = ByteArray(s.length) { i -> (s[i].code and 0xff).toByte() }
-        return String(cipherAt(0).doFinal(ct), Charsets.UTF_8)
+        return String(crypt(ct), Charsets.UTF_8)
     }
+
+    /** CTR = XOR do keystream: crypt == encrypt == decrypt. */
+    fun crypt(data: ByteArray): ByteArray = cipherAt(0).doFinal(data)
 
     fun decryptRange(input: InputStream, offset: Long, out: OutputStream) {
         val c = cipherAt(offset)
@@ -488,39 +561,55 @@ class AesCtr(keyStr: String) {
         if (f != null && f.isNotEmpty()) out.write(f)
         out.flush()
     }
+
+    companion object {
+        fun md5Hex(bytes: ByteArray): String =
+            MessageDigest.getInstance("MD5").digest(bytes)
+                .joinToString("") { "%02x".format(it) }
+
+        /** chave = ASCII(md5hex(utf8(keyStr))) — contrato do blob `media`. */
+        fun forKeyStr(keyStr: String): AesCtr =
+            AesCtr(md5Hex(keyStr.toByteArray(Charsets.UTF_8)).toByteArray(Charsets.US_ASCII))
+    }
 }
 
 /**
- * Proxy local que entrega o MP4 descriptografado do abyss em http://127.0.0.1.
- * As partes no CDN formam um unico fluxo AES-CTR sobre o arquivo inteiro; o
- * proxy remonta (com Range/seek) e decripta sob demanda pro ExoPlayer.
+ * Proxy local em http://127.0.0.1 que faz o fetch remoto com os headers
+ * certos (Referer) e reescreve playlists m3u8 pra apontar pro proxy.
+ *
+ * Por que existe: os CDNs do abyss (/sora/) e do venom (segmentos .ts)
+ * respondem 403 SEM o Referer certo, e o ExoPlayer NAO repassa os headers do
+ * ExtractorLink pros subrequests do HLS — o que virava
+ * ERROR_CODE_IO_BAD_HTTP_STATUS (2004) no primeiro segmento. Aqui cada request
+ * sai com UA + Accept: */* + Referer corretos, com Range/redirect repassados.
  */
-object AbyssProxy {
+object PfProxy {
+    private const val TAG = "PobreFlix"
+    private const val UA =
+        "Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/127.0 Mobile Safari/537.36"
+
     private var server: ServerSocket? = null
     private var port = 0
     private val lock = Any()
 
-    private const val UA = "Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/127.0 Mobile Safari/537.36"
-
-    fun linkFor(parts: List<String>, sizes: List<Long>, basename: String): String {
+    fun linkFor(url: String, referer: String): String {
         ensure()
         val o = JSONObject()
-        o.put("p", JSONArray(parts))
-        o.put("s", JSONArray(sizes))
-        o.put("b", basename)
+        o.put("u", url)
+        o.put("r", referer)
         val token = Base64.encodeToString(
             o.toString().toByteArray(Charsets.UTF_8),
             Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING
         )
-        return "http://127.0.0.1:$port/p/$token"
+        return "http://127.0.0.1:$port/x/$token"
     }
 
     private fun ensure() = synchronized(lock) {
         if (server == null) {
-            val s = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
+            val s = ServerSocket(0, 32, InetAddress.getByName("127.0.0.1"))
             server = s
             port = s.localPort
-            thread(isDaemon = true, name = "pf-abyss-proxy") {
+            thread(isDaemon = true, name = "pf-proxy") {
                 while (true) {
                     try {
                         val c = s.accept()
@@ -535,7 +624,7 @@ object AbyssProxy {
 
     private fun handle(sock: Socket) {
         try {
-            sock.soTimeout = 30000
+            sock.soTimeout = 60000
             val inp = sock.getInputStream().bufferedReader(Charsets.ISO_8859_1)
             val reqLine = inp.readLine() ?: return
             var range: String? = null
@@ -546,87 +635,95 @@ object AbyssProxy {
             }
             val out = sock.getOutputStream()
             val path = reqLine.split(" ").getOrNull(1) ?: return
-            val token = path.substringAfter("/p/", "")
+            val token = path.substringAfter("/x/", "")
             if (token.isBlank()) {
                 out.write("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n".toByteArray())
                 return
             }
             val o = JSONObject(
-                String(
-                    Base64.decode(token, Base64.URL_SAFE or Base64.NO_WRAP),
-                    Charsets.UTF_8
-                )
+                String(Base64.decode(token, Base64.URL_SAFE or Base64.NO_WRAP), Charsets.UTF_8)
             )
-            val parts = o.getJSONArray("p")
-            val sizes = o.getJSONArray("s")
-            val basename = o.optString("b")
-            val total = (0 until sizes.length()).sumOf { sizes.getLong(it) }
-
-            var start = 0L
-            var end = total - 1
-            var partial = false
-            if (range != null) {
-                val m = Regex("bytes=(\\d+)-(\\d*)").find(range)
-                if (m != null) {
-                    start = m.groupValues[1].toLongOrNull() ?: 0L
-                    val e = m.groupValues[2]
-                    if (e.isNotBlank()) end = e.toLong()
-                    partial = true
-                }
-            }
-            if (start >= total) {
-                out.write("HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */$total\r\nConnection: close\r\n\r\n".toByteArray())
+            val target = o.optString("u")
+            val referer = o.optString("r")
+            if (target.isBlank()) {
+                out.write("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n".toByteArray())
                 return
             }
-            if (end >= total) end = total - 1
-            val len = end - start + 1
 
-            val head = StringBuilder()
-            head.append(if (partial) "HTTP/1.1 206 Partial Content\r\n" else "HTTP/1.1 200 OK\r\n")
-            head.append("Content-Type: video/mp4\r\n")
-            head.append("Accept-Ranges: bytes\r\n")
-            if (partial) head.append("Content-Range: bytes $start-$end/$total\r\n")
-            head.append("Content-Length: $len\r\n")
-            head.append("Connection: close\r\n\r\n")
-            out.write(head.toString().toByteArray())
-
-            val cipher = AesCtr(basename)
-            var global = 0L
-            for (i in 0 until parts.length()) {
-                val pSize = sizes.getLong(i)
-                val pStart = global
-                val pEnd = global + pSize - 1
-                global += pSize
-                if (pEnd < start || pStart > end) continue
-                val lo = (start - pStart).coerceAtLeast(0L)
-                val hi = (end - pStart).coerceAtMost(pSize - 1)
-                val url = parts.getString(i)
-                try {
-                    val conn = URL(url).openConnection() as HttpURLConnection
-                    conn.setRequestProperty("User-Agent", UA)
-                    conn.setRequestProperty("Referer", "https://abyssplayer.com/")
-                    conn.setRequestProperty("Origin", "https://abyssplayer.com")
-                    conn.setRequestProperty("Sec-Fetch-Dest", "empty")
-                    conn.setRequestProperty("Sec-Fetch-Mode", "cors")
-                    conn.setRequestProperty("Sec-Fetch-Site", "cross-site")
-                    if (lo != 0L || hi != pSize - 1) {
-                        conn.setRequestProperty("Range", "bytes=$lo-$hi")
-                    }
-                    conn.connectTimeout = 20000
-                    conn.readTimeout = 30000
-                    val code = conn.responseCode
-                    if (code !in 200..209) {
-                        conn.disconnect()
-                        continue
-                    }
-                    conn.getInputStream().use { ins ->
-                        cipher.decryptRange(ins, pStart + lo, out)
-                    }
-                    conn.disconnect()
-                } catch (_: Exception) {
-                    break
-                }
+            val conn = URL(target).openConnection() as HttpURLConnection
+            conn.instanceFollowRedirects = true
+            conn.setRequestProperty("User-Agent", UA)
+            conn.setRequestProperty("Accept", "*/*")
+            conn.setRequestProperty("Accept-Encoding", "identity")
+            if (referer.isNotBlank()) conn.setRequestProperty("Referer", referer)
+            if (range != null) conn.setRequestProperty("Range", range)
+            conn.connectTimeout = 20000
+            conn.readTimeout = 30000
+            val code = conn.responseCode
+            if (code !in 200..206) {
+                out.write("HTTP/1.1 $code Upstream Error\r\nConnection: close\r\n\r\n".toByteArray())
+                conn.disconnect()
+                return
             }
+
+            // peek: playlist m3u8 (reescrita) ou binario (stream cru)
+            val ins = conn.inputStream
+            val head = ByteArray(8)
+            var headLen = 0
+            while (headLen < head.size) {
+                val n = ins.read(head, headLen, head.size - headLen)
+                if (n < 0) break
+                headLen += n
+            }
+            val isPlaylist = headLen >= 7 && String(head, 0, 7, Charsets.ISO_8859_1) == "#EXTM3U"
+
+            if (isPlaylist) {
+                val body = ByteArrayOutputStream()
+                body.write(head, 0, headLen)
+                val buf = ByteArray(64 * 1024)
+                while (true) {
+                    val n = ins.read(buf)
+                    if (n < 0) break
+                    body.write(buf, 0, n)
+                }
+                ins.close()
+                conn.disconnect()
+                val text = String(body.toByteArray(), Charsets.UTF_8)
+                val rewritten = rewritePlaylist(text, target, referer)
+                val rb = rewritten.toByteArray(Charsets.UTF_8)
+                val headOut = StringBuilder()
+                headOut.append("HTTP/1.1 200 OK\r\n")
+                headOut.append("Content-Type: application/vnd.apple.mpegurl\r\n")
+                headOut.append("Content-Length: ${rb.size}\r\n")
+                headOut.append("Connection: close\r\n\r\n")
+                out.write(headOut.toString().toByteArray())
+                out.write(rb)
+                out.flush()
+                return
+            }
+
+            // binario: repassa status + headers de range e streama
+            val total = conn.getHeaderField("Content-Range")
+            val clen = conn.getHeaderField("Content-Length")
+            val ctype = conn.contentType ?: "application/octet-stream"
+            val headOut = StringBuilder()
+            headOut.append("HTTP/1.1 $code ${conn.responseMessage ?: "OK"}\r\n")
+            headOut.append("Content-Type: $ctype\r\n")
+            if (total != null) headOut.append("Content-Range: $total\r\n")
+            if (clen != null) headOut.append("Content-Length: $clen\r\n")
+            headOut.append("Accept-Ranges: bytes\r\n")
+            headOut.append("Connection: close\r\n\r\n")
+            out.write(headOut.toString().toByteArray())
+            if (headLen > 0) out.write(head, 0, headLen)
+            val buf = ByteArray(128 * 1024)
+            while (true) {
+                val n = ins.read(buf)
+                if (n < 0) break
+                out.write(buf, 0, n)
+            }
+            out.flush()
+            ins.close()
+            conn.disconnect()
         } catch (_: Exception) {
         } finally {
             try {
@@ -634,5 +731,36 @@ object AbyssProxy {
             } catch (_: Exception) {
             }
         }
+    }
+
+    /** Troca cada URL do m3u8 (linhas soltas e URI="..." de tags) por /x/<tok>. */
+    private fun rewritePlaylist(text: String, base: String, referer: String): String {
+        val out = StringBuilder(text.length + 256)
+        for (line in text.split("\n")) {
+            val t = line.trimEnd('\r')
+            when {
+                t.isBlank() -> out.append(line).append('\n')
+                t.startsWith("#") -> {
+                    val replaced = Regex("URI=\"([^\"]+)\"").replace(t) { m ->
+                        val abs = try {
+                            URL(URL(base), m.groupValues[1]).toString()
+                        } catch (_: Exception) {
+                            m.groupValues[1]
+                        }
+                        "URI=\"${linkFor(abs, referer)}\""
+                    }
+                    out.append(replaced).append('\n')
+                }
+                else -> {
+                    val abs = try {
+                        URL(URL(base), t).toString()
+                    } catch (_: Exception) {
+                        t
+                    }
+                    out.append(linkFor(abs, referer)).append('\n')
+                }
+            }
+        }
+        return out.toString()
     }
 }

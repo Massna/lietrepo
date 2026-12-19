@@ -174,7 +174,11 @@ class PobreFlix : MainAPI() {
             val year = document.selectFirst(".infos .year")?.text()?.trim()?.take(4)?.toIntOrNull()
 
             var poster = document.selectFirst("img.stupidPoster")?.attr("src")?.ifBlank { null }
-            var synopsis = document.selectFirst("p.lead")?.text()?.trim()
+            // Sinopse REAL fica em span.desc#movieDescription / #seriesDescription.
+            // p.lead e texto de SEO ("Assistir X online...") que ficava vazio
+            // apos a limpeza — por isso a sinopse nao aparecia no app.
+            var synopsis = document.selectFirst("#movieDescription, #seriesDescription")?.text()?.trim()
+            if (synopsis.isNullOrBlank()) synopsis = document.selectFirst("p.lead")?.text()?.trim()
             if (!synopsis.isNullOrBlank()) {
                 synopsis = synopsis
                     .replace(Regex("^<strong>[^<]*</strong>\\s*"), "")
@@ -235,6 +239,7 @@ class PobreFlix : MainAPI() {
                                     this.name = ep.optString("title").ifBlank { "T$seasonNum E$epNum" }
                                     this.season = seasonNum
                                     this.episode = epNum
+                                    this.description = ep.optString("description").ifBlank { null }
                                 })
                             }
                         }
