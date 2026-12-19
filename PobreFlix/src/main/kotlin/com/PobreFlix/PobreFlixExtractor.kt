@@ -581,7 +581,9 @@ class AesCtr(private val keyBytes: ByteArray) {
  * respondem 403 SEM o Referer certo, e o ExoPlayer NAO repassa os headers do
  * ExtractorLink pros subrequests do HLS — o que virava
  * ERROR_CODE_IO_BAD_HTTP_STATUS (2004) no primeiro segmento. Aqui cada request
- * sai com UA + Accept: */* + Referer corretos, com Range/redirect repassados.
+ * sai com UA + Accept universal + Referer corretos, com Range/redirect
+ * repassados. (Cuidado: nao escreva o header Accept literal em comentarios
+ * KDoc — o asterisco-barra-asterisco do meio fecha o comentario.)
  */
 object PfProxy {
     private const val TAG = "PobreFlix"
